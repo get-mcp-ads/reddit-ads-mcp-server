@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.1.0 - 2026-12-10 - Payment methods, deletes and paging fixes
+- Fix pagination: lists and reports now send Reddit's `page.size` and `page.token`. Reddit ignored `page_size`, so `limit` had no effect and pages were not followed.
+- Add `reddit_get_funding_instruments`, which lists the account's payment methods.
+- `reddit_create_campaign` and `reddit_update_campaign` accept `funding_instrument_id`, checked against the account. A new campaign without one is billed to the account's only servable payment method, else the one most of its campaigns use; the preview announces it and the result names it. A tie or no servable method chooses nothing and says so.
+- Add `reddit_delete_campaign`, `reddit_delete_ad_group` and `reddit_delete_ad`. Each reads the object first, previews, and sets `configured_status` to `DELETED` only with `confirm: true`. A campaign must have been archived for three hours, and an ad group or ad unchanged for three hours.
+- Campaign, ad group and ad updates accept `configured_status: ARCHIVED`.
+- `reddit_get_targeting_options` filters geolocations, languages, interests, devices and carriers by name, ignoring accents and case, and pages every list with `limit` and `next_cursor`.
+- A confirmed request that Reddit refuses with a 4xx answer, other than a timeout or the rate limit, is reported with `code`, `applied: false` and `outcome: "rejected"`.
+- `reddit_create_ad_group` sets `start_time` to now when it is omitted.
+- `reddit_get_insights` explains how Reddit counts UTC days: the whole day of `endsAt` is included, and a single day needs the `DATE` breakdown.
+- `AD_EFFECTIVE_STATUS` leaves the reporting catalog, because Reddit reports do not return it. Read it from `reddit_get_ads`.
+
 ## 1.0.2 - 2026-11-08 - Maintainer metadata update
 - List the getmcpads team as maintainer in `package.json`, the README and `SOURCE_SYNC.md`.
 - No change to tools, parameters, descriptions or runtime behaviour.

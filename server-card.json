@@ -1,8 +1,8 @@
 {
   "serverInfo": {
     "name": "@getmcpads/reddit-ads-mcp-server",
-    "title": "Reddit Ads MCP server: 31 read tools, 22 opt-in preview-first writes.",
-    "version": "1.0.2",
+    "title": "Reddit Ads MCP server: 32 read tools, 25 opt-in preview-first writes.",
+    "version": "1.1.0",
     "websiteUrl": "https://www.getmcpads.com/tools/reddit-ads",
     "icons": [
       {
@@ -1218,7 +1218,7 @@
     {
       "name": "reddit_get_targeting_options",
       "title": "reddit get targeting options",
-      "description": "Discover valid native targeting values. Communities can be searched; large lists are paginated or explicitly marked partial.",
+      "description": "Discover valid native targeting values. query searches communities on Reddit and filters every other list by name, ignoring accents and case (for example kind geolocations, country PT, query Lisbon). Every list is paged with limit (up to 100) and next_cursor, so results stay bounded.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1240,7 +1240,7 @@
             "description": "Targeting dimension whose valid values to list."
           },
           "query": {
-            "description": "Search text for communities. Ignored for the other kinds.",
+            "description": "Search text. Searches communities on Reddit; filters the other kinds by name, accents and case ignored.",
             "type": "string",
             "maxLength": 100
           },
@@ -1265,6 +1265,82 @@
         "required": [
           "adAccountId",
           "kind"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": {}
+              },
+              {
+                "type": "array",
+                "items": {}
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Original tool result: parsed JSON when the text is JSON, otherwise the text or multiple MCP content blocks. Provider fields depend on the selected query."
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "reddit_get_funding_instruments",
+      "title": "reddit get funding instruments",
+      "description": "List the payment methods (funding instruments) of the ad account: id, name, currency, credit_limit, billable_amount, is_servable, reasons_not_servable and authorize_status. A campaign is billed to one through funding_instrument_id on reddit_create_campaign or reddit_update_campaign; without one, reddit_create_campaign attaches the account's default.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "adAccountId": {
+            "type": "string",
+            "pattern": "^[\\w.-]{1,128}$",
+            "description": "Reddit ad account ID (a2_...) listed in REDDIT_ADS_ACCOUNT_IDS, not the business ID."
+          },
+          "limit": {
+            "description": "Items per page, 1 to 100. Defaults to 50.",
+            "default": 50,
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "cursor": {
+            "description": "Opaque next_cursor returned by the previous page. Omit it for the first page.",
+            "type": "string",
+            "maxLength": 3000
+          }
+        },
+        "required": [
+          "adAccountId"
         ],
         "$schema": "http://json-schema.org/draft-07/schema#"
       },
@@ -1469,7 +1545,7 @@
     {
       "name": "reddit_get_insights",
       "title": "reddit get insights",
-      "description": "Native Reddit reporting with metrics and entity/audience breakdowns, explicit UTC dates and pagination. Empty results validate transport only. Reported audience demographics differ from configured targeting.",
+      "description": "Native Reddit reporting with metrics and entity/audience breakdowns, explicit UTC dates and pagination. Reddit counts UTC days and includes the whole day of endsAt: days D1 to D2 end at D2T00:00:00Z, and a single day needs the DATE breakdown. Empty results validate transport only. Reported audience demographics differ from configured targeting.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2847,7 +2923,7 @@
     {
       "name": "reddit_create_campaign",
       "title": "reddit create campaign",
-      "description": "Create a Reddit campaign with native fields, including supported objectives and formats. Previews by default. Campaigns, ad groups and ads are always created PAUSED. Read reddit_get_write_schema(operation=campaign_create) and the current configuration before edits.",
+      "description": "Create a Reddit campaign with native fields, including supported objectives and formats. Previews by default. Campaigns, ad groups and ads are always created PAUSED. Without funding_instrument_id the account's default payment method is attached on confirm (read reddit_get_funding_instruments). Read reddit_get_write_schema(operation=campaign_create) and the current configuration before edits.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2925,7 +3001,7 @@
     {
       "name": "reddit_update_campaign",
       "title": "reddit update campaign",
-      "description": "Update a Reddit campaign with native fields, including supported objectives and formats. Previews by default. configured_status accepts PAUSED or ACTIVE only; ACTIVE can spend budget. Read reddit_get_write_schema(operation=campaign_update) and the current configuration before edits.",
+      "description": "Update a Reddit campaign with native fields, including supported objectives and formats. Previews by default. configured_status accepts PAUSED, ACTIVE or ARCHIVED only; ACTIVE can spend budget. To delete, use reddit_delete_campaign. funding_instrument_id must be one of the account's payment methods. Read reddit_get_write_schema(operation=campaign_update) and the current configuration before edits.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -3009,7 +3085,7 @@
     {
       "name": "reddit_create_ad_group",
       "title": "reddit create ad group",
-      "description": "Create a Reddit ad group with native fields, including supported objectives and formats. Previews by default. Campaigns, ad groups and ads are always created PAUSED. Read reddit_get_write_schema(operation=ad_group_create) and the current configuration before edits.",
+      "description": "Create a Reddit ad group with native fields, including supported objectives and formats. Previews by default. Campaigns, ad groups and ads are always created PAUSED. start_time defaults to now when omitted. Read reddit_get_write_schema(operation=ad_group_create) and the current configuration before edits.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -3087,7 +3163,7 @@
     {
       "name": "reddit_update_ad_group",
       "title": "reddit update ad group",
-      "description": "Update a Reddit ad group with native fields, including supported objectives and formats. Previews by default. configured_status accepts PAUSED or ACTIVE only; ACTIVE can spend budget. Read reddit_get_write_schema(operation=ad_group_update) and the current configuration before edits.",
+      "description": "Update a Reddit ad group with native fields, including supported objectives and formats. Previews by default. configured_status accepts PAUSED, ACTIVE or ARCHIVED only; ACTIVE can spend budget. To delete, use reddit_delete_ad_group. Read reddit_get_write_schema(operation=ad_group_update) and the current configuration before edits.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -3249,7 +3325,7 @@
     {
       "name": "reddit_update_ad",
       "title": "reddit update ad",
-      "description": "Update a Reddit ad with native fields, including supported objectives and formats. Previews by default. configured_status accepts PAUSED or ACTIVE only; ACTIVE can spend budget. Read reddit_get_write_schema(operation=ad_update) and the current configuration before edits.",
+      "description": "Update a Reddit ad with native fields, including supported objectives and formats. Previews by default. configured_status accepts PAUSED, ACTIVE or ARCHIVED only; ACTIVE can spend budget. To delete, use reddit_delete_ad. Read reddit_get_write_schema(operation=ad_update) and the current configuration before edits.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -3953,6 +4029,231 @@
           "adAccountId",
           "parentId",
           "data"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": {}
+              },
+              {
+                "type": "array",
+                "items": {}
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Original tool result: parsed JSON when the text is JSON, otherwise the text or multiple MCP content blocks. Provider fields depend on the selected query."
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "reddit_delete_campaign",
+      "title": "reddit delete campaign",
+      "description": "Delete one Reddit campaign of the ad account (configured_status DELETED). Reddit offers no restore; pausing with reddit_update_campaign configured_status PAUSED is the reversible choice. Reddit deletes a campaign only once it has been ARCHIVED for three hours: archive it first with reddit_update_campaign configured_status ARCHIVED. Ownership and status are read first, also for the preview. Apply only after the user explicitly asked for this deletion.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "adAccountId": {
+            "type": "string",
+            "pattern": "^[\\w.-]{1,128}$",
+            "description": "Reddit ad account ID (a2_...) listed in REDDIT_ADS_ACCOUNT_IDS, not the business ID."
+          },
+          "campaignId": {
+            "type": "string",
+            "pattern": "^[\\w.-]{1,128}$",
+            "description": "ID of the Reddit campaign to delete. It must belong to adAccountId."
+          },
+          "confirm": {
+            "description": "False previews locally and sends nothing to Reddit. True applies only this exact change, after the user approved it.",
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "adAccountId",
+          "campaignId"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": {}
+              },
+              {
+                "type": "array",
+                "items": {}
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Original tool result: parsed JSON when the text is JSON, otherwise the text or multiple MCP content blocks. Provider fields depend on the selected query."
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "reddit_delete_ad_group",
+      "title": "reddit delete ad group",
+      "description": "Delete one Reddit ad group of the ad account (configured_status DELETED). Reddit offers no restore; pausing with reddit_update_ad_group configured_status PAUSED is the reversible choice. Reddit refuses to delete an ad group changed in the last three hours. Ownership and status are read first, also for the preview. Apply only after the user explicitly asked for this deletion.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "adAccountId": {
+            "type": "string",
+            "pattern": "^[\\w.-]{1,128}$",
+            "description": "Reddit ad account ID (a2_...) listed in REDDIT_ADS_ACCOUNT_IDS, not the business ID."
+          },
+          "adGroupId": {
+            "type": "string",
+            "pattern": "^[\\w.-]{1,128}$",
+            "description": "ID of the Reddit ad group to delete. It must belong to adAccountId."
+          },
+          "confirm": {
+            "description": "False previews locally and sends nothing to Reddit. True applies only this exact change, after the user approved it.",
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "adAccountId",
+          "adGroupId"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "result": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": {}
+              },
+              {
+                "type": "array",
+                "items": {}
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Original tool result: parsed JSON when the text is JSON, otherwise the text or multiple MCP content blocks. Provider fields depend on the selected query."
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      },
+      "execution": {
+        "taskSupport": "forbidden"
+      }
+    },
+    {
+      "name": "reddit_delete_ad",
+      "title": "reddit delete ad",
+      "description": "Delete one Reddit ad of the ad account (configured_status DELETED). Reddit offers no restore; pausing with reddit_update_ad configured_status PAUSED is the reversible choice. Reddit refuses to delete an ad changed in the last three hours. Ownership and status are read first, also for the preview. Apply only after the user explicitly asked for this deletion.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "adAccountId": {
+            "type": "string",
+            "pattern": "^[\\w.-]{1,128}$",
+            "description": "Reddit ad account ID (a2_...) listed in REDDIT_ADS_ACCOUNT_IDS, not the business ID."
+          },
+          "adId": {
+            "type": "string",
+            "pattern": "^[\\w.-]{1,128}$",
+            "description": "ID of the Reddit ad to delete. It must belong to adAccountId."
+          },
+          "confirm": {
+            "description": "False previews locally and sends nothing to Reddit. True applies only this exact change, after the user approved it.",
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "adAccountId",
+          "adId"
         ],
         "$schema": "http://json-schema.org/draft-07/schema#"
       },

@@ -28,15 +28,24 @@ Run locally with your own platform credentials and a client that supports stdio 
 ## What's new
 
 <!-- release-history:start -->
-**[v1.0.2: Maintainer metadata update](https://github.com/get-mcp-ads/reddit-ads-mcp-server/releases/tag/v1.0.2) · November 8, 2026**
+**[v1.1.0: Payment methods, deletes and paging fixes](https://github.com/get-mcp-ads/reddit-ads-mcp-server/releases/tag/v1.1.0) · December 10, 2026**
 
-- List the getmcpads team as maintainer in `package.json`, the README and `SOURCE_SYNC.md`.
-- No change to tools, parameters, descriptions or runtime behaviour.
+- Fix pagination: lists and reports now send Reddit's `page.size` and `page.token`. Reddit ignored `page_size`, so `limit` had no effect and pages were not followed.
+- Add `reddit_get_funding_instruments`, which lists the account's payment methods.
+- `reddit_create_campaign` and `reddit_update_campaign` accept `funding_instrument_id`, checked against the account. A new campaign without one is billed to the account's only servable payment method, else the one most of its campaigns use; the preview announces it and the result names it. A tie or no servable method chooses nothing and says so.
+- Add `reddit_delete_campaign`, `reddit_delete_ad_group` and `reddit_delete_ad`. Each reads the object first, previews, and sets `configured_status` to `DELETED` only with `confirm: true`. A campaign must have been archived for three hours, and an ad group or ad unchanged for three hours.
+- Campaign, ad group and ad updates accept `configured_status: ARCHIVED`.
+- `reddit_get_targeting_options` filters geolocations, languages, interests, devices and carriers by name, ignoring accents and case, and pages every list with `limit` and `next_cursor`.
+- A confirmed request that Reddit refuses with a 4xx answer, other than a timeout or the rate limit, is reported with `code`, `applied: false` and `outcome: "rejected"`.
+- `reddit_create_ad_group` sets `start_time` to now when it is omitted.
+- `reddit_get_insights` explains how Reddit counts UTC days: the whole day of `endsAt` is included, and a single day needs the `DATE` breakdown.
+- `AD_EFFECTIVE_STATUS` leaves the reporting catalog, because Reddit reports do not return it. Read it from `reddit_get_ads`.
 
 **Earlier releases**
 
 | Version | Date | Highlights |
 | --- | --- | --- |
+| 1.0.2 | November 8, 2026 | Maintainer metadata update |
 | 1.0.1 | October 26, 2026 | Zod 4 security update |
 | 1.0.0 | October 23, 2026 | First standalone release |
 
@@ -54,7 +63,7 @@ Requires **Node.js 22.23.4, 24.22.1, 26.12.1 or a newer release of those lines**
 This is a GitHub source release. npm and MCP Registry versions are published separately. The commands below select this exact version; unpinned `npx` examples later in this document select the version currently available on npm.
 
 ```bash
-git clone --branch v1.0.2 --depth 1 https://github.com/get-mcp-ads/reddit-ads-mcp-server.git
+git clone --branch v1.1.0 --depth 1 https://github.com/get-mcp-ads/reddit-ads-mcp-server.git
 cd reddit-ads-mcp-server
 npm ci
 npm run build
