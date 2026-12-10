@@ -11,6 +11,7 @@
 - `reddit_create_ad_group` sets `start_time` to now when it is omitted.
 - `reddit_get_insights` explains how Reddit counts UTC days: the whole day of `endsAt` is included, and a single day needs the `DATE` breakdown.
 - `AD_EFFECTIVE_STATUS` leaves the reporting catalog, because Reddit reports do not return it. Read it from `reddit_get_ads`.
+- Update the lockfile to `hono` 4.13.24, `@hono/node-server` 2.1.11 and `cross-spawn` 7.1.2, which fix the advisories GHSA-ghv9-86vm-4v8m, GHSA-jpvv-r467-5p4w and GHSA-4m76-xfj5-7975 among others. `npm audit --omit=dev` reports no vulnerability again.
 
 ## 1.0.2 - 2026-11-08 - Maintainer metadata update
 - List the getmcpads team as maintainer in `package.json`, the README and `SOURCE_SYNC.md`.
