@@ -230,11 +230,12 @@ export class RedditClient {
     return body;
   }
 
-  /** One page of a Reddit list. The cursor is only the page_token of Reddit's own next_url. */
+  /** One page of a Reddit list. The cursor is only the page token of Reddit's own next_url. */
   async list(path: string, limit = 100, cursor?: string): Promise<{ data: Row[]; next_cursor: string | null; truncated: boolean }> {
     const target = new URL(REDDIT_API_BASE + path);
-    target.searchParams.set("page_size", String(limit));
-    if (cursor) target.searchParams.set("page_token", cursor);
+    // Reddit v3 names them page.size and page.token; page_size is ignored.
+    target.searchParams.set("page.size", String(limit));
+    if (cursor) target.searchParams.set("page.token", cursor);
     const body = await this.request(target.pathname.slice("/api/v3".length) + target.search);
     if (!Array.isArray(body.data)) throw new RedditError("Reddit returned an invalid list.");
     const next = row(body.pagination).next_url;
@@ -242,7 +243,7 @@ export class RedditClient {
     if (next) {
       const u = new URL(String(next), REDDIT_API_BASE);
       if (u.origin !== target.origin || u.pathname !== target.pathname || u.username || u.password || u.hash) throw new RedditError("Unsafe Reddit pagination URL.");
-      nextCursor = u.searchParams.get("page_token");
+      nextCursor = u.searchParams.get("page.token") ?? u.searchParams.get("page_token");
       if (!nextCursor) throw new RedditError("Reddit pagination cursor missing.");
     }
     return { data: body.data.map(row), next_cursor: nextCursor, truncated: Boolean(next) };

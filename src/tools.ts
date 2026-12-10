@@ -10,7 +10,7 @@
  */
 import { z } from "zod";
 import { RedditClient, RedditError, row, nativeId, jobReceipt, verifyJobReceipt, type Row } from "./client.js";
-import { REDDIT_SCHEMA, WRITE_OPERATIONS, validateNative } from "./validation.js";
+import { BLOCKED_FIELDS, REDDIT_SCHEMA, WRITE_OPERATIONS, validateNative } from "./validation.js";
 import { redditAssets } from "./creatives.js";
 import { RENAMING, renamePreview } from "./rename.js";
 import { NATIVE_ID } from "./config.js";
@@ -43,7 +43,7 @@ export const GUIDE = {
   schemaCheckedAt: REDDIT_SCHEMA.checkedAt,
   discovery: "tools/list returns every tool this server exposes. Write tools are listed only when REDDIT_ADS_ENABLE_WRITES is true. The resources reddit-ads://guide and reddit-ads://reporting-catalog hold this guide and the full metric and dimension catalog.",
   accounts: "Only the ad accounts listed in REDDIT_ADS_ACCOUNT_IDS are reachable. adAccountId is checked before any request, and every entity read is checked against it, directly or through its profile, business or catalog.",
-  writes: "All writes preview unless confirm:true. Campaigns/ad groups/ads are created PAUSED. Updates can pause/reactivate with explicit confirmation; activation can spend budget, so never activate in a no-spend test. No billing or deletion tools. Nested object updates replace that object: read current targeting first. A write whose outcome is uncertain is never retried automatically: read the account first.",
+  writes: "All writes preview unless confirm:true. Campaigns/ad groups/ads are created PAUSED. Updates can pause, reactivate or archive with explicit confirmation; activation can spend budget, so never activate in a no-spend test. Campaigns, ad groups and ads are deleted only by reddit_delete_campaign, reddit_delete_ad_group and reddit_delete_ad (configured_status DELETED, explicit confirmation). A new campaign without funding_instrument_id is billed to the account's default payment method, named in the preview; reddit_get_funding_instruments lists them. Nested object updates replace that object: read current targeting first. A write whose outcome is uncertain is never retried automatically: read the account first. A 4xx refusal is reported with outcome rejected and applied false: nothing was created or changed.",
   scope: "Campaigns, ad groups, ads, configured targeting, creative asset import, structured image/video/carousel/text posts, lead form configuration reads, saved/custom audience configuration, catalogs/products/product sets and reporting. Provider permissions, asset requirements and account eligibility still apply.",
   units: "SPEND, budgets and bids are microcurrency: one millionth of the account currency. Other reporting fields keep their native Reddit units.",
   prerequisites: {
@@ -55,7 +55,7 @@ export const GUIDE = {
   },
   renaming: RENAMING,
   rateLimits: "Reddit applies endpoint-specific quotas to the Ads API and answers HTTP 429 with Retry-After. Errors report Retry-After; this server never retries automatically.",
-  limitations: "No genuine sandbox identified. Customer-list member uploads, event injection, lead/person downloads, product feeds, billing and destructive deletes are intentionally not exposed. Onsite lead-form creation is not exposed: Reddit ended it on 2026-09-21 and paused ads using onsite forms on 2026-09-30, so use website forms with Pixel/CAPI for lead campaigns; existing forms remain readable. Reddit began an objective migration on 2026-09-21: read reddit_get_write_schema and the current campaign before creating or editing. APIs and objectives may evolve.",
+  limitations: "No genuine sandbox identified. Customer-list member uploads, event injection, lead/person downloads, product feeds, billing changes and deletes beyond campaigns, ad groups and ads are intentionally not exposed. Onsite lead-form creation is not exposed: Reddit ended it on 2026-09-21 and paused ads using onsite forms on 2026-09-30, so use website forms with Pixel/CAPI for lead campaigns; existing forms remain readable. Reddit began an objective migration on 2026-09-21: read reddit_get_write_schema and the current campaign before creating or editing. APIs and objectives may evolve.",
 };
 
 export const redditOutput = (api: RedditClient, data: unknown, isError = false) => ({
@@ -84,9 +84,39 @@ function register(collector: Collector, api: RedditClient, name: string, descrip
       if (Object.hasOwn(shape, "adAccountId")) api.assertAccount(String(args.adAccountId));
       return redditOutput(api, await fn(args));
     } catch (error) {
-      return redditOutput(api, { error: errorMessage(name, error), noAutomaticRetry: "Reconcile uncertain writes before retrying. A successful preview is not provider validation." }, true);
+      // A 4xx answer other than a timeout or the rate limit refused the whole request: nothing was created or changed.
+      const status = error instanceof RedditError ? error.status : undefined;
+      const refused = typeof status === "number" && status >= 400 && status < 500 && status !== 408 && status !== 429;
+      return redditOutput(api, { error: errorMessage(name, error), ...(refused ? { code: status, applied: false, outcome: "rejected" } : {}), noAutomaticRetry: "Reconcile uncertain writes before retrying. A successful preview is not provider validation." }, true);
     }
   });
+}
+
+const fold = (value: unknown) => String(value ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+
+/**
+ * Reddit answers the fixed targeting lists (such as /targeting/geolocations?country=XX) whole,
+ * with no search or page parameter, and one country can be too large for an assistant. The list
+ * is filtered by name here and served in bounded pages.
+ */
+export function targetingPage(body: Row, args: Row) {
+  const all = Array.isArray(body.data) ? body.data.map(row) : [];
+  const query = fold(args.query).trim();
+  const matches = query ? all.filter(item => fold(item.name).includes(query) || [item.id, item.country, item.region, item.dma, item.metro, item.city].some(v => typeof v === "string" && fold(v) === query)) : all;
+  const cursor = args.cursor === undefined ? "0" : String(args.cursor);
+  if (!/^\d{1,6}$/.test(cursor)) throw new Error("Invalid cursor: pass next_cursor from the previous page.");
+  const offset = Number(cursor);
+  const size = Number(args.limit);
+  const next = offset + size < matches.length ? String(offset + size) : null;
+  return {
+    data: matches.slice(offset, offset + size),
+    next_cursor: next,
+    truncated: Boolean(next),
+    total_matching: matches.length,
+    total_listed: all.length,
+    ...(query ? { query: args.query } : {}),
+    ...(row(body.pagination).next_url ? { partial: true, note: "Reddit marked its own list as continued; only its first page was searched." } : {}),
+  };
 }
 
 const readKinds = {
@@ -109,7 +139,7 @@ export function registerRedditReads(collector: Collector, api: RedditClient): vo
     ...REDDIT_SCHEMA.operations[String(args.operation)],
     source: REDDIT_SCHEMA.source,
     checkedAt: REDDIT_SCHEMA.checkedAt,
-    blockedFields: ["funding_instrument_id", "effective_status"],
+    blockedFields: BLOCKED_FIELDS,
     createStatus: "PAUSED",
     nestedEdits: "Read first; nested objects are replaced.",
   }));
@@ -145,23 +175,26 @@ export function registerRedditReads(collector: Collector, api: RedditClient): vo
     return { ad_group_id: group.id, targeting: group.targeting, saved_audience_id: group.saved_audience_id, configured_status: group.configured_status };
   });
 
-  add("get_targeting_options", "Discover valid native targeting values. Communities can be searched; large lists are paginated or explicitly marked partial.", {
+  add("get_targeting_options", "Discover valid native targeting values. query searches communities on Reddit and filters every other list by name, ignoring accents and case (for example kind geolocations, country PT, query Lisbon). Every list is paged with limit (up to 100) and next_cursor, so results stay bounded.", {
     ...account,
     kind: z.enum(["geolocations", "languages", "interests", "devices", "carriers", "communities"]).describe("Targeting dimension whose valid values to list."),
-    query: z.string().max(100).optional().describe("Search text for communities. Ignored for the other kinds."),
+    query: z.string().max(100).optional().describe("Search text. Searches communities on Reddit; filters the other kinds by name, accents and case ignored."),
     country: z.string().regex(/^[A-Z]{2}$/).optional().describe("Two-letter uppercase country code, such as US, for kinds that accept a country."),
     ...page,
   }, async args => {
     if (args.kind === "communities") return api.list(`/targeting/communities/search?query=${encodeURIComponent(String(args.query ?? ""))}`, Number(args.limit), args.cursor as string | undefined);
-    return api.request(`/targeting/${args.kind}${args.country ? `?country=${args.country}` : ""}`);
+    return targetingPage(await api.request(`/targeting/${args.kind}${args.country ? `?country=${args.country}` : ""}`), args);
   });
+
+  add("get_funding_instruments", "List the payment methods (funding instruments) of the ad account: id, name, currency, credit_limit, billable_amount, is_servable, reasons_not_servable and authorize_status. A campaign is billed to one through funding_instrument_id on reddit_create_campaign or reddit_update_campaign; without one, reddit_create_campaign attaches the account's default.", { ...account, ...page }, async args =>
+    api.list(`/ad_accounts/${args.adAccountId}/funding_instruments`, Number(args.limit), args.cursor as string | undefined));
 
   for (const kind of ["profiles", "pixels"] as const) {
     add(`get_${kind}`, `List ${kind} accessible to the allowed Reddit ad account.`, { ...account, ...page }, async args =>
       api.list(`/ad_accounts/${args.adAccountId}/${kind}`, Number(args.limit), args.cursor as string | undefined));
   }
 
-  add("get_insights", "Native Reddit reporting with metrics and entity/audience breakdowns, explicit UTC dates and pagination. Empty results validate transport only. Reported audience demographics differ from configured targeting.", {
+  add("get_insights", "Native Reddit reporting with metrics and entity/audience breakdowns, explicit UTC dates and pagination. Reddit counts UTC days and includes the whole day of endsAt: days D1 to D2 end at D2T00:00:00Z, and a single day needs the DATE breakdown. Empty results validate transport only. Reported audience demographics differ from configured targeting.", {
     ...account,
     startsAt: utcHour("Report start in UTC on the hour, such as 2026-10-01T00:00:00Z."),
     endsAt: utcHour("Report end in UTC on the hour, after startsAt. Hourly breakdowns cover at most seven days."),
@@ -178,7 +211,7 @@ export function registerRedditReads(collector: Collector, api: RedditClient): vo
     const breakdowns = args.breakdowns as string[];
     if (fields.some(f => !REDDIT_SCHEMA.metrics.includes(f)) || breakdowns.some(f => !REDDIT_SCHEMA.breakdowns.includes(f))) throw new Error("Unknown metric or breakdown; read reddit_get_reporting_schema.");
     if (breakdowns.includes("HOUR") && end - start > 7 * 86_400_000) throw new Error("Hourly reports are limited to 7 days.");
-    const query = new URLSearchParams({ page_size: String(args.limit), ...(args.cursor ? { page_token: String(args.cursor) } : {}) });
+    const query = new URLSearchParams({ "page.size": String(args.limit), ...(args.cursor ? { "page.token": String(args.cursor) } : {}) });
     const report = await api.request(`/ad_accounts/${args.adAccountId}/reports?${query}`, "POST", {
       starts_at: args.startsAt, ends_at: args.endsAt, fields, breakdowns, ...(args.filter ? { filter: args.filter } : {}),
     });
@@ -189,7 +222,7 @@ export function registerRedditReads(collector: Collector, api: RedditClient): vo
     if (next) {
       const u = new URL(String(next));
       if (u.origin !== REDDIT_API_ORIGIN || u.pathname !== `/api/v3/ad_accounts/${args.adAccountId}/reports` || u.username || u.password || u.hash) throw new Error("Unsafe report pagination.");
-      nextCursor = u.searchParams.get("page_token");
+      nextCursor = u.searchParams.get("page.token") ?? u.searchParams.get("page_token");
       if (!nextCursor) throw new Error("Missing report cursor.");
     }
     return {
@@ -261,6 +294,26 @@ export function registerRedditReads(collector: Collector, api: RedditClient): vo
   }
 }
 
+/**
+ * The payment method a new campaign is billed to when the call names none. Reddit leaves
+ * funding_instrument_id null otherwise, and the campaign waits for a card attached by hand in
+ * Ads Manager. The account's only servable instrument, else the servable one most of its
+ * campaigns use; a tie or no servable instrument chooses nothing.
+ */
+export async function defaultFunding(api: RedditClient, accountId: string): Promise<{ id: string; reason: string } | null> {
+  const servable = (await api.all(`/ad_accounts/${nativeId(accountId)}/funding_instruments`)).filter(f => typeof f.id === "string" && f.is_servable !== false);
+  if (servable.length === 1) return { id: String(servable[0].id), reason: "the account's only servable payment method" };
+  if (!servable.length) return null;
+  const uses = new Map<string, number>(servable.map(f => [String(f.id), 0]));
+  for (const campaign of await api.all(`/ad_accounts/${nativeId(accountId)}/campaigns`)) {
+    const id = String(campaign.funding_instrument_id ?? "");
+    if (uses.has(id)) uses.set(id, uses.get(id)! + 1);
+  }
+  const ranked = [...uses].sort((x, y) => y[1] - x[1]);
+  if (!ranked[0][1] || ranked[1]?.[1] === ranked[0][1]) return null;
+  return { id: ranked[0][0], reason: `the servable payment method of ${ranked[0][1]} of the account's campaigns` };
+}
+
 /** Verifies every ID a write payload references against the ad account before it is sent. */
 async function references(api: RedditClient, value: unknown, accountId: string): Promise<void> {
   if (Array.isArray(value)) {
@@ -272,6 +325,9 @@ async function references(api: RedditClient, value: unknown, accountId: string):
   for (const [key, v] of Object.entries(row(value))) {
     if (kinds[key] && v) await api.entity(kinds[key], String(v), accountId);
     if (key === "profile_id" && v) await api.profile(String(v), accountId);
+    if (key === "funding_instrument_id" && v && !(await api.all(`/ad_accounts/${nativeId(accountId)}/funding_instruments`)).some(f => f.id === v)) {
+      throw new RedditError("This funding instrument is not a payment method of the selected Reddit account; read reddit_get_funding_instruments.", 422);
+    }
     if (["custom_audience_ids", "excluded_custom_audience_ids"].includes(key) && Array.isArray(v)) for (const audience of v) await api.entity("custom_audiences", String(audience), accountId);
     if (key === "campaign_ids" && Array.isArray(v)) for (const campaign of v) await api.entity("campaigns", String(campaign), accountId);
     if (key === "pixel_ids" && Array.isArray(v)) {
@@ -307,8 +363,10 @@ export function registerRedditWrites(collector: Collector, api: RedditClient): v
       if (!WRITE_OPERATIONS.includes(operation)) continue;
       const delivery = ["campaign", "ad_group", "ad"].includes(kind);
       const label = kind.replace("_", " ");
-      const statusRule = !delivery ? "" : action === "create" ? " Campaigns, ad groups and ads are always created PAUSED." : " configured_status accepts PAUSED or ACTIVE only; ACTIVE can spend budget.";
-      add(`${action}_${kind}`, `${action === "create" ? "Create" : "Update"} a Reddit ${label} with native fields, including supported objectives and formats. Previews by default.${statusRule} Read reddit_get_write_schema(operation=${operation}) and the current configuration before edits.`, {
+      const statusRule = !delivery ? "" : action === "create" ? " Campaigns, ad groups and ads are always created PAUSED." : ` configured_status accepts PAUSED, ACTIVE or ARCHIVED only; ACTIVE can spend budget. To delete, use reddit_delete_${kind}.`;
+      const billing = kind !== "campaign" ? "" : action === "create" ? " Without funding_instrument_id the account's default payment method is attached on confirm (read reddit_get_funding_instruments)." : " funding_instrument_id must be one of the account's payment methods.";
+      const start = operation === "ad_group_create" ? " start_time defaults to now when omitted." : "";
+      add(`${action}_${kind}`, `${action === "create" ? "Create" : "Update"} a Reddit ${label} with native fields, including supported objectives and formats. Previews by default.${statusRule}${billing}${start} Read reddit_get_write_schema(operation=${operation}) and the current configuration before edits.`, {
         ...account,
         ...(action === "update" ? { id: idOf(`ID of the Reddit ${label} to update. It must belong to adAccountId.`) } : {}),
         data: native,
@@ -319,20 +377,35 @@ export function registerRedditWrites(collector: Collector, api: RedditClient): v
           if (action === "create") {
             if (payload.configured_status && payload.configured_status !== "PAUSED") throw new Error("Create Reddit advertising objects PAUSED only.");
             payload.configured_status = "PAUSED";
-          } else if (payload.configured_status && !["PAUSED", "ACTIVE"].includes(String(payload.configured_status))) {
-            throw new Error("Only PAUSED/ACTIVE status updates are exposed; no deletion or archiving.");
+            if (kind === "ad_group" && payload.start_time == null) payload.start_time = new Date().toISOString();
+          } else if (payload.configured_status && !["PAUSED", "ACTIVE", "ARCHIVED"].includes(String(payload.configured_status))) {
+            throw new Error(`Updates set PAUSED, ACTIVE or ARCHIVED only. To delete, use reddit_delete_${kind} (explicit, confirmed).`);
           }
         }
         if (kind === "saved_audience" && payload.status === "DELETED") throw new Error("Deleting a saved audience is not exposed.");
-        const data = validateNative(operation, payload);
+        const data = validateNative(operation, payload) as Row;
         const path = action === "create" ? `/ad_accounts/${args.adAccountId}/${plural}` : `/${plural}/${args.id}`;
         const method = action === "create" ? "POST" : "PATCH";
+        const unfunded = operation === "campaign_create" && !("funding_instrument_id" in data);
         if (!args.confirm) {
-          return { preview: true, applied: false, method, path, data, activationMaySpend: payload.configured_status === "ACTIVE", ownership: "Checked only when confirmed; this preview made no provider request", providerValidation: false, message: PREVIEW_MESSAGE };
+          return {
+            preview: true, applied: false, method, path, data, activationMaySpend: payload.configured_status === "ACTIVE", ownership: "Checked only when confirmed; this preview made no provider request", providerValidation: false,
+            ...(unfunded ? { funding_instrument: "Not set: on confirm the account's default payment method is attached (its only servable one, else the one most of its campaigns use). Pass funding_instrument_id to choose; read reddit_get_funding_instruments." } : {}),
+            message: PREVIEW_MESSAGE,
+          };
         }
         if (action === "update") await api.entity(plural, String(args.id), String(args.adAccountId));
+        const funding = unfunded ? await defaultFunding(api, String(args.adAccountId)) : null;
+        if (funding) data.funding_instrument_id = funding.id;
         await references(api, data, String(args.adAccountId));
-        return api.request(path, method, data);
+        const result = await api.request(path, method, data);
+        if (!unfunded) return result;
+        return {
+          ...result,
+          funding_instrument: funding
+            ? { id: funding.id, chosen: `Billed to ${funding.reason}.` }
+            : { id: null, note: "No default payment method: the account has no servable funding instrument, or several used equally. Set one with reddit_update_campaign funding_instrument_id (read reddit_get_funding_instruments) or in Reddit Ads Manager; the campaign will not deliver without it." },
+        };
       });
     }
   }
@@ -371,6 +444,37 @@ export function registerRedditWrites(collector: Collector, api: RedditClient): v
         return { ...result, receipt };
       }
       return result;
+    });
+  }
+
+  // Reddit v3 deletes through the status itself: configured_status DELETED in the PATCH body of the pinned
+  // campaign_update, ad_group_update and ad_update schemas. The API has no DELETE route for these objects.
+  for (const [level, plural, param] of [["campaign", "campaigns", "campaignId"], ["ad_group", "ad_groups", "adGroupId"], ["ad", "ads", "adId"]] as const) {
+    const label = level.replace("_", " ");
+    const rule = level === "campaign"
+      ? " Reddit deletes a campaign only once it has been ARCHIVED for three hours: archive it first with reddit_update_campaign configured_status ARCHIVED."
+      : ` Reddit refuses to delete an ${label} changed in the last three hours.`;
+    add(`delete_${level}`, `Delete one Reddit ${label} of the ad account (configured_status DELETED). Reddit offers no restore; pausing with reddit_update_${level} configured_status PAUSED is the reversible choice.${rule} Ownership and status are read first, also for the preview. Apply only after the user explicitly asked for this deletion.`, {
+      ...account,
+      [param]: idOf(`ID of the Reddit ${label} to delete. It must belong to adAccountId.`),
+      confirm,
+    }, async args => {
+      const data = validateNative(`${level}_update`, { configured_status: "DELETED" });
+      const path = `/${plural}/${args[param]}`;
+      const current = await api.entity(plural, String(args[param]), String(args.adAccountId));
+      if (current.configured_status === "DELETED") throw new RedditError(`This Reddit ${label} is already DELETED. Nothing was sent.`, 409);
+      if (level === "campaign" && current.configured_status !== "ARCHIVED") {
+        throw new RedditError(`Reddit deletes a campaign only once it has been ARCHIVED for three hours; this one is ${current.configured_status ?? "not archived"}. Archive it first with reddit_update_campaign (data.configured_status ARCHIVED, confirmed), then delete it three hours later. Nothing was sent.`, 409);
+      }
+      const changed = Date.parse(String(current.modified_at ?? ""));
+      const wait = Number.isFinite(changed) ? changed + 3 * 3_600_000 - Date.now() : 0;
+      if (wait > 0) {
+        throw new RedditError(`Reddit deletes a ${label} only three hours after its last change; this one changed at ${new Date(changed).toISOString()}, so it can be deleted from ${new Date(changed + 3 * 3_600_000).toISOString()}. Nothing was sent.`, 409);
+      }
+      const summary = { id: current.id, name: current.name ?? null, configured_status: current.configured_status ?? null };
+      if (!args.confirm) return { preview: true, applied: false, method: "PATCH", path, data, deletes: summary, permanent: true, providerValidation: false, message: "Preview only; nothing was changed. Ask the user to confirm this exact deletion, then repeat the call with confirm: true." };
+      const result = await api.request(path, "PATCH", data);
+      return { applied: true, deleted: summary, result, verification: { confirmed: row(result.data).configured_status === "DELETED", source: "Reddit PATCH response" } };
     });
   }
 

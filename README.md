@@ -21,7 +21,7 @@ Read campaigns and reporting, inspect targeting and prepare changes for explicit
 
 The film shows hosted getmcpads with sample data. Its MCP Apps, from creative galleries and alerts to Google Sheets exports and bulk launches, belong to the hosted product. This repository provides the standalone native API tools.
 
-**31 read tools** · **22 write tools**, disabled by default.
+**32 read tools** · **25 write tools**, disabled by default.
 
 Run locally with your own platform credentials and a client that supports stdio MCP, such as Claude Desktop, Claude Code or Cursor. Your requests go directly to the platform. For managed connections, including supported ChatGPT setups, use the hosted option.
 
@@ -92,7 +92,7 @@ Provide these environment variables through the client's secret configuration:
 | `REDDIT_ADS_CLIENT_ID` | Client ID of your Reddit app, needed with the refresh token. |
 | `REDDIT_ADS_CLIENT_SECRET` | Secret of your Reddit app, needed with the refresh token. |
 | `REDDIT_ADS_ACCOUNT_IDS` | Required comma-separated ad account IDs, such as `a2_abc123`. Every other account is refused, for reads too. |
-| `REDDIT_ADS_ENABLE_WRITES` | Defaults to `false`. Only the exact value `true` exposes the 22 write tools. |
+| `REDDIT_ADS_ENABLE_WRITES` | Defaults to `false`. Only the exact value `true` exposes the 25 write tools. |
 | `REDDIT_ADS_USER_AGENT` | Optional. Reddit asks clients to identify themselves, for example `node:my-ads-app:v1.0.0 (by /u/your_username)`. |
 
 Register a developer application and request Ads API access as described in [Reddit's Ads API documentation](https://ads-api.reddit.com/docs/v3/). Then run Reddit's OAuth authorization code flow with the scopes `adsread`, plus `adsedit` only if you plan to enable writes, and `duration=permanent` to receive a refresh token.
@@ -107,7 +107,8 @@ Writes preview by default. Review the exact account, target and payload before r
 Campaigns, ad groups and ads are created paused. Activation can spend advertising budget, and previews that set `configured_status` to `ACTIVE` say so with `activationMaySpend`.
 Do not retry a write automatically when its result is uncertain. Read the account and reconcile it first. The server retries only after an HTTP 401, once, when it renewed the token, because Reddit rejected that request before acting on it.
 The account allowlist applies before every request. Each entity read is checked against the ad account, directly or through its profile, business or catalog. Before a confirmed write, the campaigns, ad groups, posts, audiences, pixels, product sets, profiles and assets it references are checked the same way.
-Write payloads are validated against Reddit's schemas pinned on 2026-09-11. Billing fields and computed statuses are refused. Passing local validation is not provider acceptance.
+Write payloads are validated against Reddit's schemas pinned on 2026-09-11. Computed statuses are refused, and a `funding_instrument_id` must be one of the account's payment methods. A new campaign without one is billed to the account's default payment method, which the preview announces and the result names. Passing local validation is not provider acceptance.
+A confirmed write that Reddit refuses with a 4xx answer (other than a timeout or the rate limit) is reported with `outcome: "rejected"` and `applied: false`: nothing was created or changed.
 Budgets, bids and `SPEND` are microcurrency: one millionth of the account currency. Other reporting fields keep their native units. Pagination cursors are Reddit's own page tokens.
 
 Requests go only to `ads-api.reddit.com` and, for token renewal, `www.reddit.com`. No request follows a redirect. Each one has a timeout and a response size limit. Credentials are redacted from every result and error.
@@ -117,8 +118,8 @@ Some Reddit capabilities are intentionally not exposed:
 
 - Customer-list member uploads and conversion event injection.
 - Lead submissions and any other download of personal records. Lead forms are readable as configuration only.
-- Product feeds, billing and funding instruments.
-- Destructive deletes. Status updates accept `PAUSED` and `ACTIVE` only, and saved audiences cannot be set to `DELETED`.
+- Product feeds and billing changes. Funding instruments are readable, and a campaign can be billed to one of them.
+- Deletes beyond campaigns, ad groups and ads. Those three are deleted only by their explicit `reddit_delete_*` tools; status updates accept `PAUSED`, `ACTIVE` and `ARCHIVED`, and saved audiences cannot be set to `DELETED`.
 - Onsite lead-form creation, which Reddit ended on September 21, 2026.
 
 This server exposes a reviewed subset of the Reddit Ads API. It does not automatically expose new upstream endpoints. Hosted creative galleries, alerts, exports and MCP Apps UI are excluded.
@@ -146,7 +147,7 @@ All tests run offline with synthetic responses. No live account is changed.
 Every tool is listed below. See [server-card.json](server-card.json) for complete parameter and output schemas.
 
 <details>
-<summary><b>31 read tools</b></summary>
+<summary><b>32 read tools</b></summary>
 
 | Tool | Purpose |
 | --- | --- |
@@ -167,9 +168,10 @@ Every tool is listed below. See [server-card.json](server-card.json) for complet
 | `reddit_get_lead_gen_forms` | List lead form configurations, never lead submissions |
 | `reddit_get_lead_form` | Read one lead form configuration after checking its account |
 | `reddit_get_targeting` | Read the configured targeting of an ad group |
-| `reddit_get_targeting_options` | Discover valid geolocations, languages, interests, devices, carriers and communities |
+| `reddit_get_targeting_options` | Discover valid geolocations, languages, interests, devices, carriers and communities, searched by name and paged |
 | `reddit_get_profiles` | List profiles attached to the ad account |
 | `reddit_get_pixels` | List pixels available to the ad account |
+| `reddit_get_funding_instruments` | List the payment methods a campaign can be billed to |
 | `reddit_get_insights` | Run a native report with metrics, up to three breakdowns, UTC dates and pagination |
 | `reddit_get_creative_assets` | List the asset library of an attached profile |
 | `reddit_get_posts` | List structured posts of an attached profile |
@@ -185,18 +187,18 @@ Every tool is listed below. See [server-card.json](server-card.json) for complet
 </details>
 
 <details>
-<summary><b>22 write tools</b></summary>
+<summary><b>25 write tools</b></summary>
 
 Disabled by default. Calls preview unless explicitly confirmed. Check the configuration and exact schema before use.
 
 | Tool | Purpose |
 | --- | --- |
-| `reddit_create_campaign` | Create a campaign, always paused |
-| `reddit_update_campaign` | Update campaign fields, including pause or reactivation |
+| `reddit_create_campaign` | Create a campaign, always paused, billed to the chosen or default payment method |
+| `reddit_update_campaign` | Update campaign fields, including pause, reactivation, archiving or payment method |
 | `reddit_create_ad_group` | Create an ad group, always paused |
 | `reddit_update_ad_group` | Update ad group fields, including targeting, bids and status |
 | `reddit_create_ad` | Create an ad, always paused |
-| `reddit_update_ad` | Update ad fields, including pause or reactivation |
+| `reddit_update_ad` | Update ad fields, including pause, reactivation or archiving |
 | `reddit_create_saved_audience` | Create a saved audience |
 | `reddit_update_saved_audience` | Update a saved audience, without deletion |
 | `reddit_create_custom_audience` | Create a pixel, engagement or empty customer-list audience |
@@ -209,6 +211,9 @@ Disabled by default. Calls preview unless explicitly confirmed. Check the config
 | `reddit_rename_ad_group` | Rename an ad group, nothing else |
 | `reddit_rename_ad` | Rename an ad, nothing else |
 | `reddit_rename_ad_account` | Rename the ad account, nothing else |
+| `reddit_delete_campaign` | Delete an archived campaign, after a preview that reads it |
+| `reddit_delete_ad_group` | Delete an ad group, after a preview that reads it |
+| `reddit_delete_ad` | Delete an ad, after a preview that reads it |
 | `reddit_update_post` | Change whether comments are allowed on a structured post |
 | `reddit_update_asset` | Rename a creative asset |
 | `reddit_update_catalog` | Update a catalog's name or event sources |

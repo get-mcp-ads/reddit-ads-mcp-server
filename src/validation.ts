@@ -19,8 +19,8 @@ export const REDDIT_SCHEMA = catalog as unknown as {
   breakdowns: string[];
 };
 
-/** Fields that no write may set: billing and computed delivery status. */
-export const BLOCKED_FIELDS = ["funding_instrument_id", "effective_status"];
+/** Fields that no write may set: the computed delivery status. */
+export const BLOCKED_FIELDS = ["effective_status"];
 
 /**
  * Operations this server exposes. Onsite lead-form creation is pinned in the

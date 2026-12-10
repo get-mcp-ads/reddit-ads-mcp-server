@@ -38,7 +38,7 @@ it("drops ads from another account and marks paged results partial", async () =>
   const { tools } = collect(makeConfig(), false);
   const result = await call(tools, "reddit_list_ad_creatives", { limit: 50 });
   expect(result.error).toBeUndefined();
-  expect(new URL(String(f.mock.calls[0][0])).searchParams.get("page_size")).toBe("20");
+  expect(new URL(String(f.mock.calls[0][0])).searchParams.get("page.size")).toBe("20");
   expect(result.data.assets).toEqual([]);
   expect(result.data.warnings.join(" ")).toContain("outside selected account");
   expect(result.data.next_cursor).toBe("next");

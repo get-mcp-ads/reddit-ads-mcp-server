@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "com.getmcpads/reddit-ads",
   "title": "Reddit Ads",
-  "description": "Reddit Ads MCP server: 31 read tools, 22 opt-in preview-first writes.",
+  "description": "Reddit Ads MCP server: 32 read tools, 25 opt-in preview-first writes.",
   "version": "1.0.2",
   "websiteUrl": "https://www.getmcpads.com/tools/reddit-ads",
   "repository": {
@@ -51,7 +51,7 @@
         },
         {
           "name": "REDDIT_ADS_ENABLE_WRITES",
-          "description": "true exposes 22 write tools, each previewing until confirm:true. Defaults to false.",
+          "description": "true exposes 25 write tools, each previewing until confirm:true. Defaults to false.",
           "isRequired": false,
           "isSecret": false
         },

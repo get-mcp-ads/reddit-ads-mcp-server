@@ -91,14 +91,39 @@ describe("writes", () => {
     expect(JSON.parse(f.mock.calls[1][1].body)).toEqual({ data: { configured_status: "ACTIVE" } });
   });
 
-  it("refuses deletion and archiving through status fields", async () => {
+  it("refuses deletion through status fields and previews archiving", async () => {
     const f = vi.fn();
     vi.stubGlobal("fetch", f);
     const { tools } = collect();
-    expect((await call(tools, "reddit_update_ad", { id: "1", data: { configured_status: "DELETED" } })).error).toBe(true);
-    expect((await call(tools, "reddit_update_ad_group", { id: "1", data: { configured_status: "ARCHIVED" } })).error).toBe(true);
+    const deleted = await call(tools, "reddit_update_ad", { id: "1", data: { configured_status: "DELETED" } });
+    expect(deleted.error).toBe(true);
+    expect(deleted.data.error).toContain("reddit_delete_ad");
+    expect((await call(tools, "reddit_update_ad_group", { id: "1", data: { configured_status: "ARCHIVED" } })).data).toMatchObject({ preview: true, applied: false });
     expect((await call(tools, "reddit_update_saved_audience", { id: "1", data: { status: "DELETED" } })).error).toBe(true);
     expect(f).not.toHaveBeenCalled();
+  });
+
+  it("deletes only after a read, a preview and a confirmation, and refuses an unarchived campaign", async () => {
+    const old = new Date(Date.now() - 4 * 3_600_000).toISOString();
+    const f = vi.fn(async (_url: string, init: RequestInit) => init.method === "PATCH"
+      ? json({ data: { id: "g1", configured_status: "DELETED" } })
+      : json({ data: { id: "g1", ad_account_id: ACCOUNT, name: "QA group", configured_status: "PAUSED", modified_at: old } }));
+    vi.stubGlobal("fetch", f);
+    const { tools } = collect();
+    const preview = await call(tools, "reddit_delete_ad_group", { adGroupId: "g1" });
+    expect(preview.data).toMatchObject({ preview: true, applied: false, method: "PATCH", path: "/ad_groups/g1", data: { configured_status: "DELETED" }, permanent: true });
+    expect(f.mock.calls.every(c => c[1].method === "GET")).toBe(true);
+    const applied = await call(tools, "reddit_delete_ad_group", { adGroupId: "g1", confirm: true });
+    expect(applied.data).toMatchObject({ applied: true, verification: { confirmed: true } });
+    expect(JSON.parse(String(f.mock.calls.at(-1)![1].body))).toEqual({ data: { configured_status: "DELETED" } });
+
+    const g = vi.fn(async () => json({ data: { id: "c1", ad_account_id: ACCOUNT, configured_status: "PAUSED", modified_at: old } }));
+    vi.stubGlobal("fetch", g);
+    const refused = await call(tools, "reddit_delete_campaign", { campaignId: "c1", confirm: true });
+    expect(refused.error).toBe(true);
+    expect(refused.data).toMatchObject({ code: 409, applied: false, outcome: "rejected" });
+    expect(refused.data.error).toContain("ARCHIVED");
+    expect(g.mock.calls.every(c => (c as unknown as [string, RequestInit])[1].method === "GET")).toBe(true);
   });
 
   it("renames send the name only, after a preview", async () => {
@@ -196,7 +221,7 @@ describe("provider errors", () => {
 describe("pagination", () => {
   it("returns Reddit's page token as the opaque cursor and sends it back", async () => {
     const f = vi.fn()
-      .mockResolvedValueOnce(json({ data: [{ id: "c1" }], pagination: { next_url: "https://ads-api.reddit.com/api/v3/ad_accounts/a2_qa/campaigns?page_size=2&page_token=tok2" } }))
+      .mockResolvedValueOnce(json({ data: [{ id: "c1" }], pagination: { next_url: "https://ads-api.reddit.com/api/v3/ad_accounts/a2_qa/campaigns?page.size=2&page.token=tok2" } }))
       .mockResolvedValueOnce(json({ data: [{ id: "c2" }], pagination: {} }));
     vi.stubGlobal("fetch", f);
     const { tools } = collect();
@@ -204,7 +229,7 @@ describe("pagination", () => {
     expect(first.data).toMatchObject({ next_cursor: "tok2", truncated: true });
     const second = await call(tools, "reddit_get_campaigns", { limit: 2, cursor: "tok2" });
     expect(second.data).toMatchObject({ next_cursor: null, truncated: false });
-    expect(new URL(String(f.mock.calls[1][0])).searchParams.get("page_token")).toBe("tok2");
+    expect(new URL(String(f.mock.calls[1][0])).searchParams.get("page.token")).toBe("tok2");
   });
 
   it("refuses a repeated cursor during ownership lookups", async () => {

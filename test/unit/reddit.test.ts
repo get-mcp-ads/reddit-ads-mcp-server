@@ -63,11 +63,10 @@ it("previews create with PAUSED and makes no provider request", async () => {
   expect(f).not.toHaveBeenCalled();
 });
 
-it("rejects account overrides, billing, active creation, invalid budgets and unknown nested fields", async () => {
+it("rejects account overrides, active creation, invalid budgets and unknown nested fields", async () => {
   vi.stubGlobal("fetch", vi.fn());
   for (const data of [
     { name: "QA test", objective: "CLICKS", ad_account_id: "other" },
-    { name: "QA test", objective: "CLICKS", funding_instrument_id: "billing" },
     { name: "QA test", objective: "CLICKS", configured_status: "ACTIVE" },
     { name: "QA test", objective: "CLICKS", spend_cap: 0.4 },
   ]) expect((await call("reddit_create_campaign", { data })).error).toBe(true);
@@ -96,8 +95,25 @@ it("marks native writes and keeps reads free of confirm", () => {
   expect(tools.map(t => t.name)).not.toContain("reddit_create_lead_form");
 });
 
+it("pages with Reddit's page.size and page.token", async () => {
+  const f = vi.fn().mockResolvedValueOnce(Response.json({ data: [{ id: "1" }], pagination: { next_url: `https://ads-api.reddit.com/api/v3/ad_accounts/${account}/ads?page.size=1&page.token=t2` } }));
+  vi.stubGlobal("fetch", f);
+  const page = await new RedditClient(config).list(`/ad_accounts/${account}/ads`, 1);
+  expect(new URL(String(f.mock.calls[0][0])).searchParams.get("page.size")).toBe("1");
+  expect(page.next_cursor).toBe("t2");
+});
+
+it("follows report pages through page.token", async () => {
+  const f = vi.fn().mockResolvedValue(Response.json({ data: { metrics: [{ impressions: 1 }] }, pagination: { next_url: `https://ads-api.reddit.com/api/v3/ad_accounts/${account}/reports?page.token=r2` } }));
+  vi.stubGlobal("fetch", f);
+  const r = await call("reddit_get_insights", { startsAt: "2026-10-24T00:00:00Z", endsAt: "2026-10-25T00:00:00Z", fields: ["IMPRESSIONS"], breakdowns: ["CAMPAIGN_ID", "DATE"], limit: 5 });
+  expect(r.error).toBeFalsy();
+  expect(r.data.next_cursor).toBe("r2");
+  expect(new URL(String(f.mock.calls[0][0])).searchParams.get("page.size")).toBe("5");
+});
+
 it("rejects foreign pagination origins", async () => {
-  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ data: [], pagination: { next_url: "https://evil.test/api/v3/ad_accounts/a2_qa/ads?page_token=x" } })));
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ data: [], pagination: { next_url: "https://evil.test/api/v3/ad_accounts/a2_qa/ads?page.token=x" } })));
   await expect(new RedditClient(config).list(`/ad_accounts/${account}/ads`)).rejects.toThrow("Unsafe");
 });
 
@@ -173,4 +189,88 @@ it("rejects impossible calendar dates before reporting", async () => {
   vi.stubGlobal("fetch", f);
   expect((await call("reddit_get_insights", { startsAt: "2026-02-30T00:00:00Z", endsAt: "2026-03-04T00:00:00Z", fields: ["SPEND"] })).error).toBe(true);
   expect(f).not.toHaveBeenCalled();
+});
+
+it("marks a 4xx refusal of a write as rejected and not applied, and a rate limit as neither", async () => {
+  const answer = (status: number) => vi.fn(async (url: string | URL | Request) => String(url).includes("/campaigns/")
+    ? Response.json({ data: { id: "9", ad_account_id: account, objective: "CONVERSIONS" } })
+    : new Response(JSON.stringify({ error: { message: "Bad request", fields: [{ field: "view_through_conversion_type", message: "required" }] } }), { status }));
+  const group = { campaign_id: "9", name: "QA group", bid_strategy: "BIDLESS", bid_type: "CPM", goal_type: "DAILY_SPEND", goal_value: 5000000, start_time: "2027-01-01T00:00:00Z", targeting: { geolocations: ["FR"] } };
+  vi.stubGlobal("fetch", answer(400));
+  const refused = await call("reddit_create_ad_group", { data: group, confirm: true });
+  expect(refused.error).toBe(true);
+  expect(refused.data).toMatchObject({ code: 400, applied: false, outcome: "rejected" });
+  vi.stubGlobal("fetch", answer(429));
+  const limited = await call("reddit_create_ad_group", { data: group, confirm: true });
+  expect(limited.data.applied).toBeUndefined();
+  expect(limited.data.outcome).toBeUndefined();
+});
+
+it("starts a new ad group now when start_time is omitted", async () => {
+  vi.stubGlobal("fetch", vi.fn());
+  const r = await call("reddit_create_ad_group", { data: { campaign_id: "9", name: "QA group", bid_strategy: "BIDLESS", bid_type: "CPM" } });
+  expect(Date.parse(r.data.data.start_time)).toBeLessThanOrEqual(Date.now());
+});
+
+it("bills a new campaign to the account's payment method, and refuses another account's", async () => {
+  const sent: any[] = [];
+  const reply = (funding: unknown[], campaigns: unknown[]) => vi.fn(async (url: string, init: RequestInit) => {
+    const u = new URL(url);
+    if (u.pathname.endsWith("/funding_instruments")) return Response.json({ data: funding });
+    if (u.pathname.endsWith("/campaigns") && init.method === "GET") return Response.json({ data: campaigns });
+    if (init.method === "GET") return Response.json({ data: { id: "c1", ad_account_id: account } });
+    sent.push(JSON.parse(String(init.body)).data);
+    return Response.json({ data: { id: "c1", configured_status: "PAUSED" } });
+  });
+  vi.stubGlobal("fetch", reply([{ id: "1001", is_servable: true }], []));
+  let r = await call("reddit_create_campaign", { data: { name: "QA test", objective: "CLICKS" }, confirm: true });
+  expect(sent[0].funding_instrument_id).toBe("1001");
+  expect(r.data.funding_instrument).toMatchObject({ id: "1001", chosen: "Billed to the account's only servable payment method." });
+
+  sent.length = 0;
+  vi.stubGlobal("fetch", reply([{ id: "1", is_servable: true }, { id: "2", is_servable: true }, { id: "3", is_servable: false }], [{ funding_instrument_id: "2" }, { funding_instrument_id: "2" }, { funding_instrument_id: "1" }, { funding_instrument_id: "3" }, { funding_instrument_id: "3" }, { funding_instrument_id: "3" }]));
+  r = await call("reddit_create_campaign", { data: { name: "QA test", objective: "CLICKS" }, confirm: true });
+  expect(sent[0].funding_instrument_id).toBe("2");
+  expect(r.data.funding_instrument.chosen).toContain("2 of the account's campaigns");
+
+  sent.length = 0;
+  vi.stubGlobal("fetch", reply([{ id: "1", is_servable: true }, { id: "2", is_servable: true }], [{ funding_instrument_id: "1" }, { funding_instrument_id: "2" }]));
+  r = await call("reddit_create_campaign", { data: { name: "QA test", objective: "CLICKS" }, confirm: true });
+  expect("funding_instrument_id" in sent[0]).toBe(false);
+  expect(r.data.funding_instrument.id).toBeNull();
+
+  sent.length = 0;
+  vi.stubGlobal("fetch", reply([{ id: "1001", is_servable: true }], []));
+  r = await call("reddit_create_campaign", { data: { name: "QA test", objective: "CLICKS", funding_instrument_id: "1001" }, confirm: true });
+  expect(sent[0].funding_instrument_id).toBe("1001");
+  expect(r.data.funding_instrument).toBeUndefined();
+  r = await call("reddit_update_campaign", { id: "c1", data: { funding_instrument_id: "999" }, confirm: true });
+  expect(r.error).toBe(true);
+  expect(r.data.error).toContain("reddit_get_funding_instruments");
+
+  const f = vi.fn();
+  vi.stubGlobal("fetch", f);
+  r = await call("reddit_create_campaign", { data: { name: "QA test", objective: "CLICKS" } });
+  expect(f).not.toHaveBeenCalled();
+  expect(r.data.funding_instrument).toContain("default payment method");
+});
+
+it("lists the account's funding instruments", async () => {
+  const f = vi.fn().mockResolvedValue(Response.json({ data: [{ id: "1001", is_servable: true }] }));
+  vi.stubGlobal("fetch", f);
+  const r = await call("reddit_get_funding_instruments", {});
+  expect(r.data.data[0].id).toBe("1001");
+  expect(new URL(String(f.mock.calls[0][0])).pathname).toBe(`/api/v3/ad_accounts/${account}/funding_instruments`);
+});
+
+it("filters fixed targeting lists by name and serves them in bounded pages", async () => {
+  const data = [{ id: "PT", name: "Portugal" }, { id: "PT-11", name: "Lisboa" }, { id: "PT-13", name: "Porto" }, { id: "PT-11-1", name: "Lisbon City" }];
+  const f = vi.fn(async () => Response.json({ data }));
+  vi.stubGlobal("fetch", f);
+  const r = await call("reddit_get_targeting_options", { kind: "geolocations", country: "PT", query: "lisb", limit: 1 });
+  expect(new URL(String(f.mock.calls[0][0])).searchParams.get("country")).toBe("PT");
+  expect(r.data).toMatchObject({ data: [{ id: "PT-11", name: "Lisboa" }], next_cursor: "1", truncated: true, total_matching: 2, total_listed: 4 });
+  const next = await call("reddit_get_targeting_options", { kind: "geolocations", country: "PT", query: "LISB", limit: 1, cursor: "1" });
+  expect(next.data).toMatchObject({ data: [{ id: "PT-11-1" }], next_cursor: null });
+  expect((await call("reddit_get_targeting_options", { kind: "geolocations", cursor: "abc" })).error).toBe(true);
 });

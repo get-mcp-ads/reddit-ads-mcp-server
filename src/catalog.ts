@@ -21,8 +21,11 @@ function category(key: string): string {
   return "delivery";
 }
 
+/** Listed by Reddit's reporting schema but absent from its report rows: read it from the ad list instead. */
+const NOT_IN_REPORTS = new Set(["AD_EFFECTIVE_STATUS"]);
+
 export const REDDIT_METRICS = REDDIT_SCHEMA.metrics
-  .filter(key => !ATTRIBUTES.has(key))
+  .filter(key => !ATTRIBUTES.has(key) && !NOT_IN_REPORTS.has(key))
   .map(key => ({
     key,
     name: key.replaceAll("_", " "),
@@ -35,7 +38,7 @@ export const REDDIT_METRICS = REDDIT_SCHEMA.metrics
     ...(key === "SPEND" ? { format: "micro_currency" } : {}),
   }));
 
-export const REDDIT_DIMENSIONS = [...new Set([...ATTRIBUTES, ...REDDIT_SCHEMA.breakdowns])].map(key => {
+export const REDDIT_DIMENSIONS = [...new Set([...ATTRIBUTES, ...REDDIT_SCHEMA.breakdowns])].filter(key => !NOT_IN_REPORTS.has(key)).map(key => {
   const breakdown = REDDIT_SCHEMA.breakdowns.includes(key);
   const column = REDDIT_SCHEMA.metrics.includes(key);
   return {
